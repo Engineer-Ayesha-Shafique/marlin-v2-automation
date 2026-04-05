@@ -1,0 +1,108 @@
+---
+description: Marlin turn N+1 prompt generation. Analyzes gaps from previous turn winner, generates humanized follow-up prompt, validates with prompt_validator.py.
+alwaysApply: false
+---
+
+# Turn N+1 Prompt Generation
+
+Triggered when user says "generate turn N prompt".
+
+## Inputs
+
+1. Read `tasks/<TASK_NAME>/turn<N-1>_diffs.txt` (previous turn diffs -- use the winner trajectory)
+2. Read `tasks/<TASK_NAME>/phase2.md` (acceptance criteria, edge cases)
+3. Read ALL previous turn prompts (`turn2_prompt.txt`, etc.) to avoid overlap
+4. Read `docs/cursor_instructions.md` for writing style rules
+
+## Turn Strategy
+
+- Turn 2: Target a SPECIFIC gap from Turn 1 (file + function level). Typical: move code to correct location, fix deprecation path, remove redundant tests, add missing edge case handling.
+- Turn 3: Testing, verification, and cleanup. Typical: run specific test files, verify backward compat, remove orphaned imports, fix linter issues.
+- Each turn MUST target a DIFFERENT issue than previous turns.
+
+## Gap Analysis
+
+Compare the winner trajectory diff against the acceptance criteria:
+
+1. Which acceptance criteria are NOT yet met?
+2. Which edge cases are NOT yet handled?
+3. What files were changed that might need cleanup?
+4. Are there any pre-existing test failures to address?
+5. Are there orphaned imports or dead code from the refactor?
+
+Pick 2-3 concrete, specific gaps for the prompt.
+
+## Prompt Rules (MANDATORY)
+
+- 2-4 sentences, prose style (not bullet points)
+- Name exact files, functions, classes
+- No em-dashes (use hyphens or commas)
+- No PR references (#NUMBER, "this PR", branch names)
+- No role-based prompting ("you are a", "act as")
+- No trailing period on last sentence
+- Drop apostrophes: dont, its, wont, doesnt
+- Must read like a human engineer wrote it
+- Each turn targets a DIFFERENT issue
+- No vague "review everything" or "check for bugs"
+
+## Validation with prompt_validator.py (MANDATORY)
+
+After drafting the prompt, validate it:
+
+```bash
+# Write prompt text to temp file
+echo "<prompt text>" > /tmp/turn_prompt_check.txt
+
+# Validate
+python3 SCRIPTS_DIR/prompt_validator.py --file /tmp/turn_prompt_check.txt
+```
+
+If issues are found, auto-humanize:
+
+```bash
+python3 SCRIPTS_DIR/prompt_validator.py --humanize --file /tmp/turn_prompt_check.txt
+```
+
+The validator checks for:
+- Em-dashes and unusual dashes (CRITICAL)
+- PR references (CRITICAL)
+- Role-based prompting (CRITICAL)
+- Over-prescriptive patterns (WARNING)
+- 60+ LLM signature words across 3 tiers
+- AI transition phrases ("Additionally", "Furthermore")
+- Missing contractions
+- Low sentence-length variance (burstiness)
+- Formality uniformity
+
+Re-run until the validator passes. Common auto-humanizer fixes:
+- Contracts "do not" -> "dont", "it is" -> "its"
+- Replaces "leverage" -> "use", "comprehensive" -> "full"
+- Removes AI transitions "Additionally," -> ""
+- Strips em-dashes and double-dashes
+
+Manual fixes still needed after auto-humanizer:
+- Sentence structure variety (break parallel patterns)
+- Add intentional run-on sentences or fragments
+- Mix sentence lengths (short + long)
+
+## Output
+
+Write to `tasks/<TASK_NAME>/turn<N>_prompt.txt`.
+
+Also validate with `marlin_check.py` for follow-up quality:
+
+```bash
+python3 SCRIPTS_DIR/marlin_check.py --prompt "$(cat tasks/<TASK_NAME>/turn<N>_prompt.txt)"
+```
+
+This checks for generic follow-up phrases like "review everything" or "make sure it works."
+
+Tell user: "Turn <N> prompt ready. Review it in `tasks/<TASK_NAME>/turn<N>_prompt.txt`. After relaunching HFI with `--continue`, paste this prompt."
+
+## Examples of Good Prompts
+
+Turn 2 example:
+"The load_audio utility got added to processing_utils.py but it really belongs in audio_utils.py next to the existing audio helpers like spectrogram and amplitude_to_db. Move it there and update the import in processing_utils so apply_chat_template still works. While youre at it the Qwen2AudioProcessor deprecation path for the old audios keyword is buried inside **kwargs - change it to an explicit audios parameter in the __call__ signature with a FutureWarning so the deprecation is visible to anyone reading the function signature. Also the redundant test_padding_argument_not_ignored test was removed from wav2vec2 but the same test still exists in tests/models/wav2vec2_bert/test_processor_wav2vec2_bert.py ,remove it there too since the common suite covers that path now"
+
+Turn 3 example:
+"Run the processor-related tests to verify nothing is broken - specifically pytest tests/models/qwen2_audio/test_processor_qwen2_audio.py tests/models/wav2vec2/test_processor_wav2vec2.py tests/models/wav2vec2_bert/test_processor_wav2vec2_bert.py tests/test_processing_common.py and fix any failures. Check that the deprecated audios= keyword still works correctly with a FutureWarning by calling the processor with audios=some_array and verifying it doesnt silently drop the input. If sampling_rate ended up in CommonKwargs remove it since it would broadcast to the tokenizer through _merge_kwargs - it already lives in AudioKwargs where it belongs. Clean up any orphaned imports that got left behind from the refactor"

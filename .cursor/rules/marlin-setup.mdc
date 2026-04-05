@@ -1,0 +1,124 @@
+---
+description: Marlin Phase 3 environment setup on WSL. Triggered ONLY when user says "start phase 3" or "setup". Runs marlin_setup.sh which handles clone, deps, CLAUDE.md, binary, and launch prep.
+alwaysApply: false
+---
+
+# Phase 3 -- Environment Setup (User-Triggered ONLY)
+
+Run this ONLY when user explicitly says "start phase 3", "setup", or "set up environment".
+
+## Prerequisites
+
+Read `tasks/<TASK_NAME>/task_state.env` to get PR_URL, BASE_COMMIT, OWNER, REPO, TASK_NAME.
+
+## Procedure: Run marlin_setup.sh
+
+The setup script handles ALL of Phase 3 non-interactively. Write a temp launcher script and execute it:
+
+```bash
+#!/bin/bash
+export TASK_NAME="<from task_state.env>"
+export TASK_DIR="MARLIN_V2/tasks/<TASK_NAME>"
+export BASE_COMMIT="<from task_state.env>"
+export OWNER="<from task_state.env>"
+export REPO="<from task_state.env>"
+export MARLIN_TOOLS_DIR="MARLIN_TOOLS"
+export MARLIN_BRIDGE_DIR="$TASK_DIR/.marlin-bridge"
+
+cd MARLIN_V2
+bash scripts/marlin_setup.sh
+```
+
+Save this to `/tmp/marlin_phase3_run.sh` and run: `wsl -d <WSL_DISTRO> -- bash /tmp/marlin_phase3_run.sh`
+
+### What marlin_setup.sh does automatically
+
+1. **Step 3.1**: Checks git, python3, tmux, internet connectivity; sets git identity
+2. **Step 3.2**: Checks VS Code CLI availability
+3. **Step 3.3**: Installs tmux if missing
+4. **Step 3.4**: Downloads tarball from `https://github.com/OWNER/REPO/archive/BASE_COMMIT.tar.gz`, unpacks, initializes git
+5. **Step 3.5**: Detects language (17 languages), identifies known repos (transformers, dagster, langchain, vscode, react, prefect, rust-lang, etc.), runs monorepo-aware dependency install cascade with self-healing
+6. **Step 3.6**: Generates CLAUDE.md via bridge repo-context scan + quick-scan fallback
+7. **Step 3.7**: Detects Anthropic authentication
+8. **Step 3.8**: Finds/caches claude-hfi binary from Downloads, ~/marlin-tools, or repo dir
+9. **Step 3.9**: Prepares HFI launch script and CLAUDE_ENV_FILE
+
+### Parse the JSON output
+
+The script outputs JSON on its last line:
+
+```json
+{
+  "status": "ok",
+  "repo_dir": "/path/to/repo",
+  "head_commit": "abc123",
+  "language": "python",
+  "test_cmd": "pytest tests/",
+  "install_ok": true,
+  "hfi_binary": "/path/to/claude-hfi",
+  "claude_md": true,
+  "launch_script": "/tmp/marlin_hfi_launch_12345.sh",
+  "interface_code": "cc_agentic_coding_next",
+  "auth_detected": true
+}
+```
+
+### Update task state
+
+After the script completes, update `tasks/<TASK_NAME>/task_state.env`:
+
+```
+REPO_DIR=<repo_dir from JSON>
+VENV_PATH=<repo_dir>/.venv
+HEAD_COMMIT=<head_commit from JSON>
+LANG_DETECTED=<language from JSON>
+TEST_CMD=<test_cmd from JSON>
+HFI_BINARY=<hfi_binary from JSON>
+LAUNCH_SCRIPT=<launch_script from JSON>
+SESSION_ID=
+PHASE=3_COMPLETE
+CURRENT_TURN=0
+```
+
+### CLAUDE.md Enhancement (optional)
+
+If the quick-scan CLAUDE.md is too minimal, enhance it:
+
+1. Read the repo context: `python3 scripts/marlin_bridge.py repo-context --path <REPO_DIR>`
+2. Use that JSON to write a richer CLAUDE.md with:
+   - Repository overview based on README excerpt
+   - Dev setup based on detected language/package manager
+   - Testing commands based on detected test framework
+   - Code conventions from config files (pyproject.toml, .editorconfig, etc.)
+   - Architecture from directory structure
+
+### Tell user next steps
+
+"Phase 3 setup complete. HFI cache was cleared automatically (Step 3.0) - clean worktrees guaranteed. HFI is NOT running yet. To launch:
+
+1. Open a WSL terminal
+2. Run: `bash <launch_script from JSON>`
+   (The launch script double-checks cache is clean before starting HFI)
+3. When it asks for Interface Code, paste: `cc_agentic_coding_next`
+4. After HFI starts, check tmux sessions: `tmux ls`
+5. Attach to trajectories in separate terminals:
+   - `tmux attach -t <SESSION_ID>-A`
+   - `tmux attach -t <SESSION_ID>-B`
+6. Paste Turn 1 prompt from `tasks/<TASK_NAME>/phase2.md`
+7. When both finish and you submit feedback, say 'turn 1 done'
+
+**IMPORTANT**: Do NOT use `--continue` when launching for a new task. The `--continue` flag is ONLY for resuming between turns within the SAME task (Turn 1 -> Turn 2 -> Turn 3)."
+
+### Optional env vars for marlin_setup.sh
+
+| Env var | Default | Purpose |
+|---------|---------|---------|
+| `TARBALL_URL` | constructed from OWNER/REPO/BASE_COMMIT | Explicit tarball URL |
+| `SUBPKG_PATH` | `libs/core` (for langchain) | Sub-package path for monorepos |
+| `SKIP_DEPS` | `false` | Skip dependency installation |
+| `SKIP_TESTS` | `false` | Skip baseline test run |
+| `SKIP_CLONE` | `false` | Skip clone if repo already exists |
+
+### Self-Healing During Setup
+
+If `marlin_setup.sh` encounters an error, it writes a heal request to `.marlin-bridge/live_bridge.json`. Check `marlin-master.mdc` for the self-healing protocol -- read the bridge JSON, diagnose, write fix commands, and the script retries automatically.

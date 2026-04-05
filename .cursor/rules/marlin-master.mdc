@@ -1,0 +1,156 @@
+---
+description: Marlin V3 automation master rule. Provides WSL environment config, task state management, command reference, script locations, self-healing protocol, and workflow ordering for all Marlin tasks.
+alwaysApply: true
+---
+
+# Marlin V3 Automation -- Master Rule
+
+## Team Member Config
+
+```
+WSL_DISTRO=Ubuntu-24.04
+WORKSPACE=/home/engineer504/Marlin
+MARLIN_V2=/home/engineer504/Marlin/marlin-v2
+SCRIPTS_DIR=/home/engineer504/Marlin/marlin-v2/scripts
+MARLIN_TOOLS=/home/engineer504/marlin-tools
+WINDOWS_USER=LENOVO
+```
+
+Teammates: edit the config block above with your own paths. Everything else stays the same.
+
+## WSL Command Pattern
+
+ALL shell commands MUST run through WSL:
+
+```
+wsl -d <WSL_DISTRO> -- bash /tmp/<script>.sh
+```
+
+For complex commands, write a temp script to `/tmp/` first, then execute it. This avoids quoting issues between PowerShell and bash. NEVER use inline `bash -c` with nested quotes -- it breaks on Windows.
+
+**IMPORTANT: WSL stdout capture is broken in Cursor's Shell tool.** Commands execute (exit code 0) but output appears empty. Workaround:
+1. Write the script so it redirects output to a file in the WSL filesystem (e.g. `> /path/to/output.txt 2>&1`)
+2. Execute the script via `wsl -d <WSL_DISTRO> -- bash /tmp/script.sh`
+3. Read the output file using the Read tool at `\\wsl.localhost\<WSL_DISTRO>\path\to\output.txt`
+
+Use the Write tool (NOT echo/heredoc) to create temp scripts. Use the Read tool (NOT cat/head) to read output files.
+
+## Ready-to-Run Scripts
+
+The `scripts/` directory contains battle-tested executables. ALWAYS prefer calling these over re-implementing logic:
+
+| Script | What it does | How to call |
+|--------|-------------|-------------|
+| `scripts/marlin_setup.sh` | Phase 3 setup: prereqs, clone, deps, CLAUDE.md, binary, launch prep | `TASK_NAME=... TASK_DIR=... BASE_COMMIT=... OWNER=... REPO=... bash scripts/marlin_setup.sh` |
+| `scripts/marlin_review.sh` | Post-run: polls HFI completion, extracts A/B diffs, writes review JSON | `REPO_DIR=... OUTPUT_DIR=... TURN_NUM=... bash scripts/marlin_review.sh` |
+| `scripts/marlin_bridge.py` | Bridge CLI: repo-context scanning, session init, self-healing protocol | `python3 scripts/marlin_bridge.py <command> [args]` |
+| `scripts/marlin_check.py` | Pre-submission checker: prompt quality, rating consistency, turn count | `python3 scripts/marlin_check.py` (interactive) or `--prompt "text"` or `--file path` |
+| `scripts/prompt_validator.py` | AI-detection-hardened prompt validator + auto-humanizer (1338 lines) | `python3 scripts/prompt_validator.py "text"` or `--file path` or `--humanize "text"` |
+| `scripts/helpers.sh` | Shared bash library (colors, wsl helpers, pkg detection, self-heal) | `source scripts/helpers.sh` (used by setup/review scripts) |
+
+All scripts output JSON on their last stdout line for easy parsing.
+
+## Self-Healing Protocol
+
+When a script calls `self_heal()` and writes a heal request to `live_bridge.json`:
+
+1. Read `tasks/<TASK>/.../.marlin-bridge/live_bridge.json`
+2. Check `heal_request.status == "needs_fix"`
+3. Read the error details: `description`, `failed_command`, `error_output`, `working_directory`
+4. Diagnose the issue and generate fix commands
+5. Write response to the same JSON:
+   ```json
+   {
+     "heal_response": {
+       "status": "fixed",
+       "diagnosis": "Missing dependency X",
+       "fix_commands": ["pip install X", "..."],
+       "should_retry": true
+     }
+   }
+   ```
+6. The script will read the fix, execute it, and retry
+
+## Task State
+
+Each task has a state file at `marlin-v2/tasks/<task_name>/task_state.env`. Read it to know where the task is. The active task is whichever `task_state.env` was modified most recently.
+
+## Workflow Ordering (CRITICAL)
+
+1. When user provides a GitHub PR URL -> **immediately** run Phase 2 (prompt preparation) with NO confirmation. Follow `marlin-phase2.mdc`.
+2. After Phase 2 -> **STOP** and tell user: "Phase 2 complete. Review tasks/<task>/phase2.md. Say 'start phase 3' when ready."
+3. Phase 3 (setup) ONLY starts when user explicitly says "start phase 3" or "setup". Follow `marlin-setup.mdc`.
+4. After Phase 3 -> user manually runs HFI turns
+5. When user says "turn N done" or "evaluate" -> follow `marlin-execute.mdc` then `marlin-evaluate.mdc`
+6. When user says "generate turn N prompt" -> follow `marlin-prompt.mdc`
+7. When user says "pre-submit check" -> follow `marlin-submit.mdc`
+
+## Command Reference
+
+| User says | What to do |
+|-----------|------------|
+| PR URL (github.com/.../pull/N) | Auto-run Phase 2 (marlin-phase2.mdc) |
+| "start phase 3" / "setup" | Run Phase 3 (marlin-setup.mdc) |
+| "turn N done" / "evaluate turn N" | Capture diffs + generate feedback (marlin-execute.mdc + marlin-evaluate.mdc) |
+| "generate turn N prompt" | Generate next-turn prompt (marlin-prompt.mdc) |
+| "pre-submit check" | Run submission checks (marlin-submit.mdc) |
+| "status" | Read active task_state.env and report |
+| "list tasks" | Run `source scripts/helpers.sh && list_tasks $MARLIN_V2/tasks` |
+| "clean task <name>" | Run `source scripts/helpers.sh && clean_task $MARLIN_V2/tasks <name>` |
+
+## HFI Cache Management (CRITICAL)
+
+Old worktrees from a previous task carry stale state into new ones. Each new task needs clean A and B worktrees.
+
+**New task = clear cache first, then fresh launch:**
+```bash
+rm -rf ~/.cache/claude-hfi/
+cd ~/marlin-repos/<repo>
+./claude-hfi --vscode
+```
+
+**Next turn (same task) = Ctrl+C, then relaunch with --continue:**
+```bash
+# exit HFI first (Ctrl+C), then:
+cd <REPO_DIR>
+export CLAUDE_ENV_FILE="<REPO_DIR>/.marlin-env.sh"
+./claude-hfi --continue --vscode
+```
+
+Rules:
+- `marlin_setup.sh` Step 3.0 clears the cache automatically when starting a new task
+- The generated launch script also verifies cache is clean before starting HFI
+- NEVER use `--continue` to start a fresh/new task — it resumes the old session
+- `--continue` is ONLY for resuming between Turn 1 -> Turn 2 -> Turn 3 within the SAME task
+
+## Key Paths
+
+| What | Path |
+|------|------|
+| marlin-v2 root | `MARLIN_V2` from config above |
+| Scripts directory | `SCRIPTS_DIR` from config above |
+| Task folders | `MARLIN_V2/tasks/<owner>_<repo>_<number>/` |
+| Reference docs | `MARLIN_V2/docs/` |
+| Writing style guide | `MARLIN_V2/docs/cursor_instructions.md` |
+| HFI CLI instructions | `MARLIN_V2/docs/instructions.md` |
+| Common mistakes | `MARLIN_V2/docs/guides/Marlin_V3_Common_Mistakes_Guide.txt` |
+| Templates | `MARLIN_V2/templates/` |
+| HFI cache/worktrees | `~/.cache/claude-hfi/` |
+| claude-hfi binary | `MARLIN_TOOLS/claude-hfi` or task repo dir |
+| Bridge JSON | `tasks/<TASK>/.marlin-bridge/live_bridge.json` |
+
+## Writing Style (for ALL generated text going into Snorkel)
+
+Read `docs/cursor_instructions.md` for full rules. Key points:
+- No em-dashes (use hyphens or commas)
+- Drop apostrophes: dont, its, wont, doesnt, cant
+- Abbreviate: param, repo, config, deps, dev
+- Use " - " dashes instead of semicolons
+- No trailing period on last sentence
+- Compact technical lists: "VAE,UNet,SD3"
+- Run-on sentences ok, comma splices instead of new sentences
+- No perfect parallel structure
+- NEVER use "leverage", "utilize", "facilitate" -- use "use"
+- Mix short and long sentences
+- Must read like a human engineer wrote it, not an LLM
+- ALWAYS validate generated text with `python3 scripts/prompt_validator.py`

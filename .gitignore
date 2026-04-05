@@ -1,0 +1,15 @@
+# Task data is per-user runtime artifacts
+tasks/*/turn*_diffs.txt
+tasks/*/task_state.env
+tasks/*/.marlin-bridge/
+tasks/*/.task-bridge/
+tasks/*/review_data_turn*.json
+tasks/*/survey_answers.txt
+tasks/*/repo.tar.gz
+
+# Bridge runtime files
+.marlin-bridge/
+
+# Python bytecode
+__pycache__/
+*.pyc

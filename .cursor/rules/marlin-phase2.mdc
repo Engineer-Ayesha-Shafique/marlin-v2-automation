@@ -1,0 +1,156 @@
+---
+description: Marlin Phase 2 prompt preparation. Auto-triggered when user provides a GitHub PR URL. Fetches PR data, generates prompt, validates with prompt_validator.py, auto-humanizes if needed.
+alwaysApply: false
+---
+
+# Phase 2 -- Prompt Preparation (Auto-Triggered)
+
+When user provides a GitHub PR URL, run this IMMEDIATELY without asking for confirmation.
+
+## Procedure
+
+### Step 1: Parse the PR URL
+
+Extract `OWNER`, `REPO`, `NUMBER` from `https://github.com/OWNER/REPO/pull/NUMBER`.
+Set `TASK_NAME` = `<owner>_<repo>_<number>` (lowercase owner).
+
+### Step 2: Create task folder
+
+Write a temp script and run it to create `MARLIN_V2/tasks/<TASK_NAME>/`.
+
+### Step 3: Fetch PR metadata
+
+Use `curl` to GitHub API (NOT `gh` CLI -- it hangs on WSL):
+
+```bash
+curl -s "https://api.github.com/repos/OWNER/REPO/pulls/NUMBER"
+```
+
+Extract: title, author, state, merged_at, changed_files, additions, deletions, body.
+
+Also fetch the files list:
+```bash
+curl -s "https://api.github.com/repos/OWNER/REPO/pulls/NUMBER/files"
+```
+
+### Step 4: Fetch the PR diff
+
+```bash
+curl -sL "https://github.com/OWNER/REPO/pull/NUMBER.diff"
+```
+
+Read the full diff to understand what the PR actually changes.
+
+### Step 5: Fetch the base commit
+
+From the PR API response, extract `base.sha` -- this is the pre-PR commit needed for Phase 3.
+
+### Step 6: Generate phase2.md
+
+Read `docs/cursor_instructions.md` (FIELD 1-8 and the writing rules) to understand the exact format.
+
+Write `tasks/<TASK_NAME>/phase2.md` with these sections:
+
+```markdown
+# MARLIN V3 -- PHASE 2 PROMPT PREPARATION
+
+**PR URL:** https://github.com/OWNER/REPO/pull/NUMBER
+**Author:** <author> | **State:** <state> | **Merged:** <date>
+**Stats:** <files> files | +<additions> -<deletions>
+**Base Commit:** <base.sha>
+
+---
+
+## Repo Definition
+[3-5 sentences: what this repo does, architecture, key abstractions]
+
+## PR Definition
+[3-5 sentences: what this PR changes and why, which components affected]
+
+## Edge Cases
+1. [concrete edge case with file/function reference from the diff]
+2. [...]
+(4-6 total)
+
+## Acceptance Criteria
+1. Done when [specific observable outcome]
+2. Done when [...]
+(5-7 total)
+
+## Initial Prompt
+[150-300 words. Follow ALL writing rules from docs/cursor_instructions.md.
+No em-dashes, no PR references, no role prompting, not over-prescriptive.
+Must read like a human-written GitHub issue.]
+```
+
+### Step 7: Validate with prompt_validator.py (MANDATORY)
+
+After writing the Initial Prompt, validate it. WSL stdout doesn't capture reliably in Cursor, so use the file-based wrapper:
+
+1. Write just the Initial Prompt text to `/tmp/prompt_check.txt` (use the Write tool, NOT echo/heredoc).
+
+2. Write a temp script to `/tmp/run_val.sh` with this content, then execute via `wsl -d <WSL_DISTRO> -- bash /tmp/run_val.sh`:
+```bash
+#!/bin/bash
+MARLIN_V2=/home/engineer504/Marlin/marlin-v2
+python3 "$MARLIN_V2/scripts/prompt_validator.py" --file /tmp/prompt_check.txt \
+  > "$MARLIN_V2/tasks/.last_validator_output.txt" 2>&1
+echo "EXIT=$?" >> "$MARLIN_V2/tasks/.last_validator_output.txt"
+```
+
+3. Read the output with the Read tool: `MARLIN_V2/tasks/.last_validator_output.txt`
+
+If the validator reports CRITICAL or WARNING issues, auto-humanize:
+```bash
+#!/bin/bash
+MARLIN_V2=/home/engineer504/Marlin/marlin-v2
+python3 "$MARLIN_V2/scripts/prompt_validator.py" --humanize --file /tmp/prompt_check.txt \
+  > "$MARLIN_V2/tasks/.last_validator_output.txt" 2>&1
+```
+
+Take the humanized output, apply any remaining manual fixes (sentence structure, burstiness), and update the Initial Prompt in `phase2.md`.
+
+Re-run the validator until it passes. Common fixes:
+- Em-dashes -> commas or periods
+- "leverage"/"utilize" -> "use"
+- "comprehensive" -> "full" or "complete"
+- "Additionally," -> just start the sentence
+- Missing contractions -> add them (don't, it's, won't)
+- Double-dashes "--" -> rewrite the sentence
+- "that/which" clause chaining -> break into shorter standalone sentences
+- All sentences 12-22 words -> add some short punchy ones (5-8 words)
+
+### Step 8: Write task state
+
+Write `tasks/<TASK_NAME>/task_state.env`:
+
+```
+PR_URL=https://github.com/OWNER/REPO/pull/NUMBER
+OWNER=<owner>
+REPO=<repo>
+PR_NUMBER=<number>
+TASK_NAME=<task_name>
+BASE_COMMIT=<base.sha>
+PHASE=2_COMPLETE
+CURRENT_TURN=0
+```
+
+### Step 9: STOP
+
+Tell user: "Phase 2 complete. Review `tasks/<TASK_NAME>/phase2.md`. Edit the prompt if needed. Say **start phase 3** when ready."
+
+Do NOT proceed to Phase 3 automatically.
+
+## Prompt Validation Checklist
+
+Before finalizing, the prompt_validator.py checks these automatically:
+- Em-dash characters (Unicode U+2014 or --) -> replace with hyphens/commas
+- PR references (#NUMBER, pull/NUMBER, "this PR", "the PR") -> rewrite
+- Role-based phrases ("you are a", "act as", "as a senior") -> remove
+- Over-prescriptive patterns ("on line N", step-by-step instructions) -> generalize
+- Word count: must be 150-300 words
+- LLM signature words: 60+ words across 3 tiers (CRITICAL/WARNING/softener)
+- AI transition phrases: "Additionally", "Furthermore", "Moreover" -> remove
+- Contraction absence: missing dont/its/wont flags as AI-like
+- Sentence structure: parallelism, "that" chaining, formality uniformity
+- Burstiness: sentence length variance (low = AI-like)

@@ -1,0 +1,113 @@
+---
+description: Marlin Phase 7/8 pre-submission checks and Snorkel portal guidance. Runs marlin_check.py for automated validation of all artifacts.
+alwaysApply: false
+---
+
+# Pre-Submission Checks
+
+Triggered when user says "pre-submit check" or "ready to submit".
+
+## Primary Method: Run marlin_check.py
+
+The submission checker validates prompts, ratings, and consistency automatically:
+
+```bash
+# Interactive mode (checks all turns)
+python3 SCRIPTS_DIR/marlin_check.py
+
+# Quick check a single prompt
+python3 SCRIPTS_DIR/marlin_check.py --prompt "$(cat tasks/<TASK_NAME>/turn1_prompt.txt)"
+
+# Check from file
+python3 SCRIPTS_DIR/marlin_check.py --file tasks/<TASK_NAME>/phase2.md
+```
+
+### What marlin_check.py validates
+
+1. **PR Reference Check**: No #digits, pull/ URLs, "this PR", "the PR" in prompts
+2. **Role-Based Prompting Check**: No "you are a", "act as", "as a senior"
+3. **Over-Prescriptive Check**: No "on line N", "at line N" patterns
+4. **Prompt Substance Check**: Word count 50-200 (warns if too short or too long)
+5. **Follow-Up Quality Check**: No generic phrases like "review everything", "check for bugs"
+6. **Rating/Justification Consistency**: Rating language matches magnitude (e.g., A3 uses "better structured" not "completely broken")
+7. **Key-Axis Field Check**: Required for non-tie ratings (A1-A3, B1-B3)
+8. **Evaluative Strengths Check**: Not purely descriptive, minimum word count, explains WHY
+9. **Minimum Turns Check**: At least 3 meaningful turns
+
+## Additional Artifact Validation
+
+Read the task folder and verify each item. Print PASS/FAIL for each:
+
+### Artifact checks
+- [ ] `task_state.env` exists and has CURRENT_TURN >= 3
+- [ ] `phase2.md` exists and is non-empty
+- [ ] `FEEDBACK_ANSWERS_TURN1.md` exists and is non-empty
+- [ ] `FEEDBACK_ANSWERS_TURN2.md` exists and is non-empty
+- [ ] `FEEDBACK_ANSWERS_TURN3.md` exists and is non-empty
+- [ ] `turn1_diffs.txt` exists (diffs were captured)
+- [ ] `turn2_diffs.txt` exists
+- [ ] `turn3_diffs.txt` exists
+- [ ] `turn2_prompt.txt` exists
+- [ ] `turn3_prompt.txt` exists
+
+### Prompt validator deep check
+
+Run the full AI-detection validator on each prompt:
+
+```bash
+python3 SCRIPTS_DIR/prompt_validator.py --file tasks/<TASK_NAME>/turn2_prompt.txt
+python3 SCRIPTS_DIR/prompt_validator.py --file tasks/<TASK_NAME>/turn3_prompt.txt
+```
+
+The validator catches things `marlin_check.py` does not:
+- LLM signature words (60+ words across 3 severity tiers)
+- AI transition phrases
+- Sentence structure uniformity
+- Burstiness scoring (low variance = AI-like)
+- Formality uniformity
+- Contraction absence
+
+### Common rejection reasons (from docs/guides/Marlin_V3_Common_Mistakes_Guide.txt)
+- [ ] At least 3 meaningful turns with real code changes
+- [ ] Used pre-PR tarball, not PR branch
+- [ ] Prompt not over-prescriptive
+- [ ] SxS scores = relative performance, not closeness to ideal
+- [ ] Dev environment was set up before CLI run
+
+## Output
+
+Print a summary like:
+
+```
+=== MARLIN PRE-SUBMIT CHECK ===
+Task: huggingface_transformers_34601
+Turns completed: 3
+
+ARTIFACTS:         [12/12 PASS]
+PROMPT CHECKS:     [6/6 PASS]
+RATING CHECKS:     [4/4 PASS]
+VALIDATOR CHECKS:  [3/3 PASS]
+REJECTION CHECKS:  [5/5 PASS]
+
+RESULT: READY TO SUBMIT
+```
+
+Or if failures found:
+```
+RESULT: NOT READY - fix these issues:
+- FAIL: Turn 2 prompt contains em-dash on line 2
+- FAIL: FEEDBACK_ANSWERS_TURN3.md missing key axis for A3 rating
+- WARN: Turn 3 prompt has low burstiness score (0.12, AI-like)
+```
+
+## After Passing
+
+Tell user:
+1. If HFI "Finish conversation" was already selected: HFI submission is done
+2. Go to Snorkel Expert Platform > Marlin-Prompt-Review V3
+3. Claim your task
+4. Paste: PR URL, evaluation writeup, ratings, justifications
+5. Review one final time
+6. Submit (IRREVERSIBLE)
+
+Optional: Run Marlin-Submission-Checker-V3 on Snorkel first to catch issues.

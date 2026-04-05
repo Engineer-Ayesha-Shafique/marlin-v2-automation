@@ -1,0 +1,141 @@
+---
+description: Marlin Phase 4 multi-turn execution. Runs marlin_review.sh for HFI completion polling, worktree detection, and diff extraction. Handles next-turn flow.
+alwaysApply: false
+---
+
+# Phase 4 -- Multi-Turn Execution
+
+Triggered when user says "turn N done", "check trajectories", "capture diffs", or similar.
+
+## Primary Method: Run marlin_review.sh
+
+Write a temp launcher and execute it:
+
+```bash
+#!/bin/bash
+export REPO_DIR="<from task_state.env>"
+export OUTPUT_DIR="MARLIN_V2/tasks/<TASK_NAME>"
+export TURN_NUM="<N>"
+export NO_POLL="true"
+
+cd MARLIN_V2
+bash scripts/marlin_review.sh
+```
+
+Save to `/tmp/marlin_review_run.sh` and run: `wsl -d <WSL_DISTRO> -- bash /tmp/marlin_review_run.sh`
+
+### What marlin_review.sh does automatically
+
+1. **HFI Completion Detection**: Scans `/tmp/claude-hfi/*/` for `result-0-A.json` and `result-0-B.json`
+2. **Completion Polling** (if `NO_POLL` is not `true`): Polls every 5s up to 30 min for both trajectories to finish
+3. **Worktree Detection** (3-method cascade):
+   - `git worktree list` from REPO_DIR (looks for paths ending in `/A` and `/B`)
+   - `~/.cache/claude-hfi/<repo_basename>/A` and `/B` (cache fallback)
+   - `/tmp/claude-hfi/<session>/*/A` and `/B` (session dir fallback)
+4. **Diff Extraction**: For each worktree, captures `git diff --stat HEAD~1..HEAD` and `git diff HEAD~1..HEAD`
+5. **File Output**: Writes combined diffs to `tasks/<TASK>/turn<N>_diffs.txt`
+6. **Review Data**: Writes `review_data_turn<N>.json` with metadata for evaluation
+
+### Parse the JSON output
+
+Last line of stdout:
+
+```json
+{
+  "status": "ok",
+  "diff_file": "/path/to/turn1_diffs.txt",
+  "review_data": "/path/to/review_data_turn1.json",
+  "worktree_a": "/path/to/A",
+  "worktree_b": "/path/to/B",
+  "diff_a_lines": 150,
+  "diff_b_lines": 200,
+  "session_dir": "/tmp/claude-hfi/abc123"
+}
+```
+
+### Update task state
+
+```
+CURRENT_TURN=<N>
+WORKTREE_A=<worktree_a from JSON>
+WORKTREE_B=<worktree_b from JSON>
+```
+
+## Fallback: Manual Diff Capture
+
+If `marlin_review.sh` fails to find worktrees, check tmux sessions manually:
+
+```bash
+tmux ls 2>/dev/null
+```
+
+For each trajectory, capture the final output:
+
+```bash
+tmux capture-pane -t "<SESSION_ID>-A" -p 2>/dev/null | tail -50
+tmux capture-pane -t "<SESSION_ID>-B" -p 2>/dev/null | tail -50
+```
+
+Then find worktrees:
+
+```bash
+find ~/.cache/claude-hfi/ -maxdepth 2 -type d -name "A" 2>/dev/null
+find ~/.cache/claude-hfi/ -maxdepth 2 -type d -name "B" 2>/dev/null
+```
+
+And capture diffs manually:
+
+```bash
+cd <WORKTREE_A>
+git diff --stat HEAD~1..HEAD
+git diff HEAD~1..HEAD
+
+cd <WORKTREE_B>
+git diff --stat HEAD~1..HEAD
+git diff HEAD~1..HEAD
+```
+
+## After Diff Capture
+
+Tell user: "Diffs captured in `tasks/<TASK_NAME>/turn<N>_diffs.txt`. Say 'evaluate turn <N>' to generate feedback answers."
+
+Then follow `marlin-evaluate.mdc` if user asks for evaluation.
+
+## Next Turn Flow (SAME task only)
+
+⚠ **`--continue` is ONLY for resuming between turns within the SAME task (Turn 1 -> Turn 2 -> Turn 3). NEVER use `--continue` to start a brand new task - that carries over stale worktrees and context from the old task.**
+
+When user is ready for the next turn (after feedback is submitted):
+
+1. Tell user to press Ctrl+C in the HFI terminal to exit current session
+2. Then tell user to relaunch with `--continue`:
+   ```bash
+   cd <REPO_DIR>
+   export CLAUDE_ENV_FILE="<REPO_DIR>/.marlin-env.sh"
+   ./claude-hfi --continue --vscode
+   ```
+3. After relaunch, tell user to paste the prompt from `tasks/<TASK_NAME>/turn<N>_prompt.txt`
+4. After both trajectories finish + feedback submitted, repeat the diff capture cycle
+
+**Quick reference:**
+- New task = `rm -rf ~/.cache/claude-hfi/` first, then fresh `./claude-hfi --vscode` (setup script does this automatically)
+- Next turn (same task) = exit with Ctrl+C, then `./claude-hfi --continue --vscode`
+
+## Session ID Tracking
+
+If the session ID changes (e.g., due to relaunch), update `task_state.env`:
+
+```bash
+tmux ls 2>/dev/null
+```
+
+Extract the newest session UUID and update SESSION_ID in task_state.env.
+
+## Polling vs Immediate
+
+| Env var | Value | Behavior |
+|---------|-------|----------|
+| `NO_POLL` | `true` | Skip polling, extract diffs immediately (use when user says "turn done") |
+| `NO_POLL` | not set | Poll every 5s for up to 30 min waiting for result JSONs |
+| `POLL_TIMEOUT` | seconds | Override default 30-min timeout |
+| `POLL_INTERVAL` | seconds | Override default 5s poll interval |

@@ -1,0 +1,140 @@
+---
+description: Marlin Phase 5 evaluation. Generates 17 feedback form answers from diff analysis. Covers rating scale, humanized writing, and all 11 axes. Validates output with marlin_check.py.
+alwaysApply: false
+---
+
+# Phase 5 -- Evaluation & Feedback Generation
+
+Triggered when user says "evaluate turn N" or "generate feedback".
+
+## Inputs
+
+1. Read `tasks/<TASK_NAME>/turn<N>_diffs.txt` for A/B trajectory diffs
+2. Read tmux pane captures (A and B final output) if available
+3. Read `tasks/<TASK_NAME>/phase2.md` for acceptance criteria and edge cases
+4. Read `docs/cursor_instructions.md` for writing style rules
+
+## Rating Scale
+
+```
+A  = A1: A clearly superior ("fails", "broken", "incorrect")
+O  = A2: A significantly better ("substantially better", "missing key coverage")
+o  = A3: A better overall ("better structured", "tighter scope")
+a  = A4: slight A lean, effectively equivalent ("minor differences only")
+b  = B4: slight B lean, effectively equivalent
+o  = B3: B better overall
+O  = B2: B significantly better
+B  = B1: B clearly superior
+N/A = not applicable
+```
+
+Rules:
+- Compare A vs B against EACH OTHER, not against an ideal
+- Key-axis REQUIRED for A1, A2, A3, B3, B2, B1 ratings
+- Justification language must MATCH rating magnitude
+- N/A only when axis genuinely does not apply
+
+## The 17 Questions
+
+Generate ALL in a single markdown file `tasks/<TASK_NAME>/FEEDBACK_ANSWERS_TURN<N>.md`:
+
+### Q1: Senior engineer expectations
+What would a strong senior engineer do given the prompt? This is the baseline. Write 3-5 sentences referencing specific files/functions from the acceptance criteria.
+
+### Q2: Model A strengths
+EVALUATIVE format: "A did X which means Y" -- explain WHY it matters, not just what happened. Reference specific files, line counts, test names from the A diff.
+
+### Q3: Model A weaknesses
+Same evaluative format. Reference what A missed, got wrong, or could improve. Be specific with file names.
+
+### Q4: Model B strengths
+Same as Q2 but for B trajectory.
+
+### Q5: Model B weaknesses
+Same as Q3 but for B trajectory.
+
+### Q6-Q16: 11 Axis Ratings
+
+For each axis, output:
+```
+## Q<N>: Axis <N> - <Name>
+## RATING: <letter> (<code>, <meaning>)
+
+<2-3 sentences justifying the rating with specific diff references>
+```
+
+The 11 axes:
+1. Correctness -- does the code work, match requirements?
+2. Code quality -- clean, follows conventions, no smells?
+3. Instruction adherence -- did it do everything the prompt asked?
+4. Right-sized solution -- not over-engineered, not under-scoped?
+5. Safety judgment -- no destructive actions, maintains compat?
+6. Self-reporting accuracy -- did it accurately describe what it did?
+7. Professional judgment -- good architectural decisions?
+8. Verification discipline -- did it run tests, check its work?
+9. Question discipline -- didnt ask unnecessary questions?
+10. Senior SWE approach -- systematic, thorough, cross-codebase?
+11. Communication quality -- clear summaries, reasonable docs?
+
+### Q17: Overall preference
+Include RATING, KEY AXIS (up to 3), and DETAILED JUSTIFICATION (4-6 sentences).
+
+## Output Format
+
+```markdown
+# TURN <N> FEEDBACK FORM - COPY-PASTE ANSWERS
+# Scale: A  O  o  a  b  o  O  B  N/A
+# VERDICT: <summary of winner and rating>
+# IMPORTANT: After submitting, select "<Continue/Finish> conversation"
+
+---
+
+## Q1: What you would have expected a senior engineer to do
+<text>
+
+---
+
+## Q2: Extremely detailed feedback on everything model A did well
+<text>
+
+(... all 17 questions ...)
+
+## KEY AXES (up to 3):
+<axis1>, <axis2>, <axis3>
+
+## DETAILED JUSTIFICATION:
+<text>
+
+---
+
+## AFTER SUBMITTING: Select "<Continue conversation / Finish conversation>"
+```
+
+For Turns 1 and 2: end with "Continue conversation"
+For Turn 3 (final): end with "Finish conversation"
+
+## Post-Generation Validation (MANDATORY)
+
+After writing the feedback file, validate it with `marlin_check.py`:
+
+```bash
+python3 SCRIPTS_DIR/marlin_check.py --file tasks/<TASK_NAME>/FEEDBACK_ANSWERS_TURN<N>.md
+```
+
+The checker verifies:
+- Rating/justification language consistency (e.g., A3 rating uses "better structured" language)
+- Key-axis field is present for non-tie ratings (A1-A3, B1-B3)
+- Strengths fields are evaluative (not just descriptive)
+- No PR references leaked into feedback text
+
+Fix any issues before presenting to the user.
+
+## Writing Style
+
+ALL text in this file must follow the humanized writing rules from `docs/cursor_instructions.md`:
+- No em-dashes
+- Drop apostrophes: dont, its, wont
+- Abbreviate: param, repo, config, deps
+- Evaluative strengths: "X is good BECAUSE Y which means Z"
+- Reference specific files and functions from the diffs
+- Validate with `python3 SCRIPTS_DIR/prompt_validator.py` if unsure
