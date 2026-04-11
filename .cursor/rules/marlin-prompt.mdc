@@ -1,11 +1,11 @@
 ---
-description: Marlin turn N+1 prompt generation. Analyzes gaps from previous turn winner, generates humanized follow-up prompt, validates with prompt_validator.py.
+description: Marlin turn N+1 prompt generation. Analyzes gaps from previous turn winner, generates humanized follow-up prompt, validates with prompt_validator.py. Turn 3 MUST add new work, never just verification.
 alwaysApply: false
 ---
 
 # Turn N+1 Prompt Generation
 
-Triggered when user says "generate turn N prompt".
+Called automatically by `marlin-execute.mdc` during batched turn-completion, or manually when user says "generate turn N prompt".
 
 ## Inputs
 
@@ -17,8 +17,47 @@ Triggered when user says "generate turn N prompt".
 ## Turn Strategy
 
 - Turn 2: Target a SPECIFIC gap from Turn 1 (file + function level). Typical: move code to correct location, fix deprecation path, remove redundant tests, add missing edge case handling.
-- Turn 3: Testing, verification, and cleanup. Typical: run specific test files, verify backward compat, remove orphaned imports, fix linter issues.
+- Turn 3: **MUST ADD NEW CONCRETE WORK. See "Turn 3 Anti-Redundancy Rule" below.**
 - Each turn MUST target a DIFFERENT issue than previous turns.
+
+## TURN 3 ANTI-REDUNDANCY RULE (CRITICAL -- violation = rejection)
+
+**Rejection feedback received:** "Your 3rd prompt is entirely redundant. The model spends this turn validating against what you ask, adding nothing new and only checking previous work."
+
+Turn 3 MUST request NEW code changes that produce NEW diff hunks. It is NOT a verification/validation turn. The model must write, move, refactor, or delete real code.
+
+**BANNED Turn 3 patterns (will get rejected):**
+- "Run tests and fix any failures" (pure verification)
+- "Verify that X works correctly" (checking, not building)
+- "Check for orphaned imports and clean up" (trivial cleanup)
+- "Make sure everything integrates properly" (vague verification)
+- "Confirm backward compatibility" (testing, not implementing)
+- "Review the changes and fix any issues" (too vague)
+- Any prompt where the model's primary action is running tests, reading code, or validating previous work
+
+**REQUIRED Turn 3 patterns (produces real new changes):**
+- Add a missing feature or sub-component not yet addressed
+- Implement a specific edge case handler in a named function/module
+- Refactor a specific module that was scaffolded but not properly structured
+- Add a new integration between components built in Turns 1-2
+- Implement error recovery or fallback paths in named code paths
+- Build out a secondary feature related to the PR scope
+- Migrate remaining call sites that were left behind in Turns 1-2
+- Add concrete new test coverage for specific untested paths (naming the test functions and what they verify)
+
+**Turn 3 self-check before finalizing:**
+1. Will this prompt produce NEW lines of code in the diff? If the model could satisfy it by only running commands and reading code, it FAILS.
+2. Does this prompt target files/functions NOT already fully addressed in Turns 1-2? If it revisits the same code paths to "verify" them, it FAILS.
+3. Would a reviewer looking at the Turn 3 diff see substantial new or changed code? If the diff is empty or trivial, it FAILS.
+4. Is there a specific, named code artifact (file, function, class, test) that does not exist yet and will exist after Turn 3? This is the clearest signal of new work.
+
+**Good Turn 3 examples:**
+
+"The debounce logic in ExpandedEditor doesnt clean up when the component unmounts, if a user toggles the config panel while a timer is pending the callback fires into stale state. Add a cleanup return to the useEffect that clears the pending timeout ref. While youre at it the ConfigEditor panel headers still use inline onClick handlers with duplicated toggle logic, extract a reusable PanelHeader component that takes an isExpanded prop and onToggle callback, move both panel headers to use it. The e2e test in page.spec.ts only covers the default expanded state, add a test case that toggles the config panel closed, types a config change, reopens it, and verifies the editor kept its content across the hide/show cycle"
+
+"The store hydration in StoreProvider handles URL params but doesnt validate the config string against the actual schema before dispatching. If someone bookmarks a URL with a malformed config blob the page silently loads with half-applied settings. Add a validateConfig helper in store.ts that parses the JSON and checks required fields exist before applying it, fall back to defaultConfig on failure. The playground also doesnt save the current tab selection to localStorage, add persistence for the active output tab so refreshing the page keeps you on the same panel. Write a unit test for the validateConfig helper covering valid config, empty string, malformed JSON, and missing required fields"
+
+Notice: both examples create NEW code (component, helper, test cases) rather than just verifying previous work.
 
 ## Gap Analysis
 
@@ -26,11 +65,11 @@ Compare the winner trajectory diff against the acceptance criteria:
 
 1. Which acceptance criteria are NOT yet met?
 2. Which edge cases are NOT yet handled?
-3. What files were changed that might need cleanup?
-4. Are there any pre-existing test failures to address?
-5. Are there orphaned imports or dead code from the refactor?
+3. What NEW functionality related to the PR scope could be added?
+4. What secondary features or integrations are missing?
+5. What NEW test coverage for untested code paths is needed?
 
-Pick 2-3 concrete, specific gaps for the prompt.
+Pick 2-3 concrete, specific NEW work items for the prompt.
 
 ## Prompt Rules (MANDATORY)
 
@@ -44,6 +83,7 @@ Pick 2-3 concrete, specific gaps for the prompt.
 - Must read like a human engineer wrote it
 - Each turn targets a DIFFERENT issue
 - No vague "review everything" or "check for bugs"
+- **Turn 3: MUST produce new code, not verify old code**
 
 ## Validation with prompt_validator.py (MANDATORY)
 
@@ -74,16 +114,7 @@ The validator checks for:
 - Low sentence-length variance (burstiness)
 - Formality uniformity
 
-Re-run until the validator passes. Common auto-humanizer fixes:
-- Contracts "do not" -> "dont", "it is" -> "its"
-- Replaces "leverage" -> "use", "comprehensive" -> "full"
-- Removes AI transitions "Additionally," -> ""
-- Strips em-dashes and double-dashes
-
-Manual fixes still needed after auto-humanizer:
-- Sentence structure variety (break parallel patterns)
-- Add intentional run-on sentences or fragments
-- Mix sentence lengths (short + long)
+Re-run until the validator passes.
 
 ## Output
 
@@ -97,12 +128,10 @@ python3 SCRIPTS_DIR/marlin_check.py --prompt "$(cat tasks/<TASK_NAME>/turn<N>_pr
 
 This checks for generic follow-up phrases like "review everything" or "make sure it works."
 
-Tell user: "Turn <N> prompt ready. Review it in `tasks/<TASK_NAME>/turn<N>_prompt.txt`. After relaunching HFI with `--continue`, paste this prompt."
-
 ## Examples of Good Prompts
 
 Turn 2 example:
 "The load_audio utility got added to processing_utils.py but it really belongs in audio_utils.py next to the existing audio helpers like spectrogram and amplitude_to_db. Move it there and update the import in processing_utils so apply_chat_template still works. While youre at it the Qwen2AudioProcessor deprecation path for the old audios keyword is buried inside **kwargs - change it to an explicit audios parameter in the __call__ signature with a FutureWarning so the deprecation is visible to anyone reading the function signature. Also the redundant test_padding_argument_not_ignored test was removed from wav2vec2 but the same test still exists in tests/models/wav2vec2_bert/test_processor_wav2vec2_bert.py ,remove it there too since the common suite covers that path now"
 
-Turn 3 example:
-"Run the processor-related tests to verify nothing is broken - specifically pytest tests/models/qwen2_audio/test_processor_qwen2_audio.py tests/models/wav2vec2/test_processor_wav2vec2.py tests/models/wav2vec2_bert/test_processor_wav2vec2_bert.py tests/test_processing_common.py and fix any failures. Check that the deprecated audios= keyword still works correctly with a FutureWarning by calling the processor with audios=some_array and verifying it doesnt silently drop the input. If sampling_rate ended up in CommonKwargs remove it since it would broadcast to the tokenizer through _merge_kwargs - it already lives in AudioKwargs where it belongs. Clean up any orphaned imports that got left behind from the refactor"
+Turn 3 example (NEW WORK, not verification):
+"The debounce logic in ExpandedEditor doesnt clean up when the component unmounts, if a user toggles the config panel while a timer is pending the callback fires into stale state. Add a cleanup return to the useEffect that clears the pending timeout ref. While youre at it the ConfigEditor panel headers still use inline onClick handlers with duplicated toggle logic, extract a reusable PanelHeader component that takes an isExpanded prop and onToggle callback, move both panel headers to use it. The e2e test in page.spec.ts only covers the default expanded state, add a test case that toggles the config panel closed, types a config change, reopens it, and verifies the editor kept its content across the hide/show cycle"

@@ -1,9 +1,9 @@
 ---
-description: Marlin Phase 7/8 pre-submission checks and Snorkel portal guidance. Runs marlin_check.py for automated validation of all artifacts.
+description: Marlin V3 pre-submission checks and Snorkel portal guidance. Validates all V3 artifacts including traces and diff comparisons. Runs marlin_check.py for automated validation.
 alwaysApply: false
 ---
 
-# Pre-Submission Checks
+# Pre-Submission Checks (V3)
 
 Triggered when user says "pre-submit check" or "ready to submit".
 
@@ -29,26 +29,56 @@ python3 SCRIPTS_DIR/marlin_check.py --file tasks/<TASK_NAME>/phase2.md
 3. **Over-Prescriptive Check**: No "on line N", "at line N" patterns
 4. **Prompt Substance Check**: Word count 50-200 (warns if too short or too long)
 5. **Follow-Up Quality Check**: No generic phrases like "review everything", "check for bugs"
-6. **Rating/Justification Consistency**: Rating language matches magnitude (e.g., A3 uses "better structured" not "completely broken")
-7. **Key-Axis Field Check**: Required for non-tie ratings (A1-A3, B1-B3)
-8. **Evaluative Strengths Check**: Not purely descriptive, minimum word count, explains WHY
+6. **Rating/Justification Consistency**: Rating language matches magnitude
+7. **Key-Axis Field Check**: Required for non-tie ratings (A1-A3, B1-B3), uses axis NAME not number
+8. **Evaluative Format Check**: Solution Quality/Agency/Communication use "because"/"which means"
 9. **Minimum Turns Check**: At least 3 meaningful turns
 
-## Additional Artifact Validation
+## V3 Artifact Validation
 
 Read the task folder and verify each item. Print PASS/FAIL for each:
 
-### Artifact checks
+### Core artifacts
 - [ ] `task_state.env` exists and has CURRENT_TURN >= 3
-- [ ] `phase2.md` exists and is non-empty
-- [ ] `FEEDBACK_ANSWERS_TURN1.md` exists and is non-empty
-- [ ] `FEEDBACK_ANSWERS_TURN2.md` exists and is non-empty
-- [ ] `FEEDBACK_ANSWERS_TURN3.md` exists and is non-empty
-- [ ] `turn1_diffs.txt` exists (diffs were captured)
+- [ ] `phase2.md` exists, non-empty, includes Prompt Category and Effort & Complexity fields
+- [ ] `FEEDBACK_ANSWERS_TURN1.md` exists, non-empty, uses V3 format (Solution Quality/Agency/Communication)
+- [ ] `FEEDBACK_ANSWERS_TURN2.md` exists, non-empty, uses V3 format
+- [ ] `FEEDBACK_ANSWERS_TURN3.md` exists, non-empty, uses V3 format
+
+### Diff artifacts (per turn)
+- [ ] `turn1_diffs.txt` exists (A/B diffs captured)
 - [ ] `turn2_diffs.txt` exists
 - [ ] `turn3_diffs.txt` exists
+
+### Trace artifacts (V3)
+- [ ] `turn1_trace_A.txt` and `turn1_trace_B.txt` exist (trajectory output captured)
+- [ ] `turn2_trace_A.txt` and `turn2_trace_B.txt` exist
+- [ ] `turn3_trace_A.txt` and `turn3_trace_B.txt` exist
+
+### Comparison artifacts (V3)
+- [ ] `turn1_compare.txt` exists (scope deviation analysis)
+- [ ] `turn2_compare.txt` exists
+- [ ] `turn3_compare.txt` exists
+
+### Submission proof artifact (MANDATORY)
+- [ ] `full_submission_proof.json` exists in task folder (extracted from `/tmp/claude-hfi/`)
+- [ ] Proof file is valid JSON and contains submission data
+- [ ] Proof also copied to Windows Desktop as `full_submission_proof_<REPO>_<PR>.json`
+
+### Prompt artifacts
 - [ ] `turn2_prompt.txt` exists
 - [ ] `turn3_prompt.txt` exists
+
+### V3 Feedback Format Check
+
+For each FEEDBACK_ANSWERS_TURN*.md, verify:
+- [ ] Contains "Solution Quality" sections for both models (not "Strengths"/"Weaknesses")
+- [ ] Contains "Agency" sections for both models with trace evidence
+- [ ] Contains "Communication" sections for both models
+- [ ] Key-axis uses axis NAME (e.g. "Correctness"), not raw numbers ("6.1")
+- [ ] No N/A on any axis or field
+- [ ] Ratings are not all identical across 11 axes
+- [ ] Overall justification is self-contained (no "as mentioned above")
 
 ### Prompt validator deep check
 
@@ -73,21 +103,27 @@ The validator catches things `marlin_check.py` does not:
 - [ ] Prompt not over-prescriptive
 - [ ] SxS scores = relative performance, not closeness to ideal
 - [ ] Dev environment was set up before CLI run
+- [ ] Feedback claims are grounded in actual diffs (not hallucinated)
+- [ ] Key-axis is not defaulting to "Correctness" when another axis drove the preference
 
 ## Output
 
 Print a summary like:
 
 ```
-=== MARLIN PRE-SUBMIT CHECK ===
+=== MARLIN V3 PRE-SUBMIT CHECK ===
 Task: huggingface_transformers_34601
 Turns completed: 3
 
-ARTIFACTS:         [12/12 PASS]
-PROMPT CHECKS:     [6/6 PASS]
-RATING CHECKS:     [4/4 PASS]
-VALIDATOR CHECKS:  [3/3 PASS]
-REJECTION CHECKS:  [5/5 PASS]
+CORE ARTIFACTS:    [5/5 PASS]
+DIFF ARTIFACTS:    [3/3 PASS]
+TRACE ARTIFACTS:   [6/6 PASS]
+COMPARE ARTIFACTS: [3/3 PASS]
+SUBMISSION PROOF:  [1/1 PASS]
+PROMPT ARTIFACTS:  [2/2 PASS]
+V3 FORMAT CHECKS:  [7/7 PASS]
+PROMPT VALIDATOR:  [3/3 PASS]
+REJECTION CHECKS:  [7/7 PASS]
 
 RESULT: READY TO SUBMIT
 ```
@@ -97,17 +133,37 @@ Or if failures found:
 RESULT: NOT READY - fix these issues:
 - FAIL: Turn 2 prompt contains em-dash on line 2
 - FAIL: FEEDBACK_ANSWERS_TURN3.md missing key axis for A3 rating
+- FAIL: FEEDBACK_ANSWERS_TURN2.md uses "Strengths" instead of "Solution Quality"
 - WARN: Turn 3 prompt has low burstiness score (0.12, AI-like)
+- WARN: turn2_trace_A.txt is empty (no tmux session found)
 ```
 
 ## After Passing
 
 Tell user:
-1. If HFI "Finish conversation" was already selected: HFI submission is done
-2. Go to Snorkel Expert Platform > Marlin-Prompt-Review V3
-3. Claim your task
-4. Paste: PR URL, evaluation writeup, ratings, justifications
-5. Review one final time
-6. Submit (IRREVERSIBLE)
+1. **VERIFY submission proof**: Confirm `full_submission_proof.json` exists in the task folder AND on Windows Desktop. If missing, run immediately before WSL restarts:
+   `SESSION=$(ls -t /tmp/claude-hfi/ | head -1) && cp /tmp/claude-hfi/$SESSION/$(ls /tmp/claude-hfi/$SESSION/submission-step-*.json | sort -V | tail -1 | xargs basename) ~/full_submission_proof.json`
+   Then copy to Windows: `cp ~/full_submission_proof.json /mnt/c/Users/LENOVO/Desktop/full_submission_proof_<REPO>_<PR>.json`
+2. If HFI "Finish conversation" was already selected: HFI submission is done
+3. Go to Snorkel Expert Platform > Marlin-Prompt-Review V3
+4. Claim your task
+5. Paste: PR URL, evaluation writeup, ratings, justifications
+6. Verify Prompt Type dropdown is set (not blank)
+7. Review one final time
+8. Submit (IRREVERSIBLE)
 
 Optional: Run Marlin-Submission-Checker-V3 on Snorkel first to catch issues.
+
+## Snorkel Reflection Form Pre-Fill
+
+Provide these values ready to copy-paste:
+
+| Field | Value |
+|-------|-------|
+| PR URL | `https://github.com/<OWNER>/<REPO>/pull/<NUMBER>` |
+| Claude.md source | "I created the CLAUDE.md file in the repo before launching the HFI tool. Both models had access to it from the start of the session." |
+| Prompt Type | Match to one of the 14 V3 categories from phase2.md |
+| Production ready | "No updates required" if final turn winner passed tests |
+| Time to complete (min) | Estimate from task start to finish |
+| Model response time (min) | Average across turns |
+| Task Reflection | 2-3 sentences about context limits, model behavior, challenges (using WRITING STYLE RULES) |

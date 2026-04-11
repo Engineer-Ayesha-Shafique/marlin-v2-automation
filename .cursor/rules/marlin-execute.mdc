@@ -1,13 +1,25 @@
 ---
-description: Marlin Phase 4 multi-turn execution. Runs marlin_review.sh for HFI completion polling, worktree detection, and diff extraction. Handles next-turn flow.
+description: Marlin V3 batched turn-completion. On "turn N done" runs the FULL pipeline in one shot - diffs, traces, diff comparison, V3 feedback generation, and next-turn prompt. No extra user input needed between steps.
 alwaysApply: false
 ---
 
-# Phase 4 -- Multi-Turn Execution
+# Phase 4 -- Batched Turn-Completion (V3)
 
-Triggered when user says "turn N done", "check trajectories", "capture diffs", or similar.
+Triggered when user says "turn N done", "check trajectories", or similar.
 
-## Primary Method: Run marlin_review.sh
+**This rule runs the ENTIRE turn-completion pipeline automatically:**
+1. Capture diffs (marlin_review.sh)
+2. Capture traces (tmux pane output)
+3. Compare A vs B diffs (scope deviation, shared/unique files)
+4. Generate V3 feedback (Solution Quality / Agency / Communication + 11 axes)
+5. Generate next-turn prompt (if turn < 3)
+6. Present all artifacts to user
+
+The user does NOT need to say "evaluate" or "generate prompt" separately.
+
+---
+
+## STEP 1: Capture Diffs
 
 Write a temp launcher and execute it:
 
@@ -19,39 +31,28 @@ export TURN_NUM="<N>"
 export NO_POLL="true"
 
 cd MARLIN_V2
-bash scripts/marlin_review.sh
+bash scripts/marlin_review.sh > "$OUTPUT_DIR/.last_review_output.txt" 2>&1
 ```
 
 Save to `/tmp/marlin_review_run.sh` and run: `wsl -d <WSL_DISTRO> -- bash /tmp/marlin_review_run.sh`
 
+Read the output file at `tasks/<TASK_NAME>/.last_review_output.txt` to get the JSON result.
+
 ### What marlin_review.sh does automatically
 
-1. **HFI Completion Detection**: Scans `/tmp/claude-hfi/*/` for `result-0-A.json` and `result-0-B.json`
-2. **Completion Polling** (if `NO_POLL` is not `true`): Polls every 5s up to 30 min for both trajectories to finish
-3. **Worktree Detection** (3-method cascade):
-   - `git worktree list` from REPO_DIR (looks for paths ending in `/A` and `/B`)
-   - `~/.cache/claude-hfi/<repo_basename>/A` and `/B` (cache fallback)
-   - `/tmp/claude-hfi/<session>/*/A` and `/B` (session dir fallback)
-4. **Diff Extraction**: For each worktree, captures `git diff --stat HEAD~1..HEAD` and `git diff HEAD~1..HEAD`
-5. **File Output**: Writes combined diffs to `tasks/<TASK>/turn<N>_diffs.txt`
-6. **Review Data**: Writes `review_data_turn<N>.json` with metadata for evaluation
-
-### Parse the JSON output
-
-Last line of stdout:
-
-```json
-{
-  "status": "ok",
-  "diff_file": "/path/to/turn1_diffs.txt",
-  "review_data": "/path/to/review_data_turn1.json",
-  "worktree_a": "/path/to/A",
-  "worktree_b": "/path/to/B",
-  "diff_a_lines": 150,
-  "diff_b_lines": 200,
-  "session_dir": "/tmp/claude-hfi/abc123"
-}
-```
+1. **HFI Completion Detection**: Scans `/tmp/claude-hfi/*/` for result JSONs
+2. **Worktree Detection** (3-method cascade):
+   - `git worktree list` from REPO_DIR
+   - `~/.cache/claude-hfi/<repo_basename>/A` and `/B`
+   - `/tmp/claude-hfi/<session>/*/A` and `/B`
+3. **Diff Extraction**: `git diff --stat HEAD~1..HEAD` and `git diff HEAD~1..HEAD` for each worktree
+4. **Trace Capture**: Captures last 500 lines from trajectory tmux sessions
+5. **Diff Comparison**: Writes shared files, unique files, scope deviation flags
+6. **Output Files**:
+   - `turn<N>_diffs.txt` (combined A/B diffs)
+   - `turn<N>_trace_A.txt` and `turn<N>_trace_B.txt` (trajectory output)
+   - `turn<N>_compare.txt` (scope analysis)
+   - `review_data_turn<N>.json` (metadata)
 
 ### Update task state
 
@@ -61,6 +62,184 @@ WORKTREE_A=<worktree_a from JSON>
 WORKTREE_B=<worktree_b from JSON>
 ```
 
+---
+
+## STEP 2: Read and Analyze Diffs + Traces + Comparison
+
+After marlin_review.sh completes, read ALL output files:
+
+1. Read `tasks/<TASK_NAME>/turn<N>_diffs.txt` -- the full A/B diffs
+2. Read `tasks/<TASK_NAME>/turn<N>_trace_A.txt` -- trajectory A tmux output
+3. Read `tasks/<TASK_NAME>/turn<N>_trace_B.txt` -- trajectory B tmux output
+4. Read `tasks/<TASK_NAME>/turn<N>_compare.txt` -- diff comparison analysis
+5. Read `tasks/<TASK_NAME>/phase2.md` -- acceptance criteria and edge cases
+
+### Diff Analysis Checklist
+
+For EACH trajectory, evaluate:
+1. **Correctness:** Does the implementation match the prompt?
+2. **Completeness:** Are all requirements addressed?
+3. **Code quality:** Well-structured, follows codebase conventions?
+4. **Tests:** Added/updated tests? Cover the right cases?
+5. **Side effects:** Unnecessary changes, broken imports?
+6. **Scope deviation:** Files outside prompt scope? Check compare.txt for flags.
+
+### Trace Analysis (V3 REQUIREMENT)
+
+Review traces for EACH trajectory:
+- Did the model actually RUN tests, or only claim it did?
+- Did it investigate root cause, or patch symptoms?
+- Did it avoid risky actions (delete, force push, reset) without confirmation?
+- Did it stay on scope?
+- Did it accurately report what it changed vs what the diff shows?
+- Did it ask for clarification when genuinely ambiguous?
+
+### Grounding Verification (MANDATORY)
+
+Before writing ANY feedback text:
+1. For every claim about what a model did/didnt do, find the exact diff hunk or trace line
+2. Before saying "X is unique to Model B", search Model A's diff for X
+3. If compare.txt flagged scope deviations, mention them in Solution Quality
+4. Do NOT cite test file names, line numbers, or compile errors unless visible in the diff or trace
+5. Do NOT relay what a model claims in its trace without verifying against the actual diff
+
+---
+
+## STEP 2.5: Turn Quality Gate (Turn 3 only)
+
+**If this is Turn 3**, check whether the turn produced meaningful NEW work before proceeding to feedback. This prevents the rejection: "Your 3rd prompt is entirely redundant."
+
+Check the Turn 3 diffs:
+1. Does the diff contain substantial new or changed code (not just test output or config)?
+2. Did the model create NEW files, functions, or components that didnt exist before?
+3. Is the diff materially different from Turns 1-2 (not re-touching the same code)?
+
+**If the Turn 3 diff is empty or trivially small (< 20 lines of actual code changes):**
+- WARN the user: "Turn 3 diff is too small. The prompt may have been a verification/validation prompt that produced no new work. Reviewers will reject this. Consider re-running Turn 3 with a prompt that requires NEW code changes."
+- Suggest re-reading `marlin-prompt.mdc` Turn 3 Anti-Redundancy Rule
+- Still generate the feedback (the user may choose to proceed), but include the warning prominently
+
+**Also check the Turn 3 prompt itself:**
+Read `tasks/<TASK_NAME>/turn3_prompt.txt` and flag if it matches any banned pattern:
+- "run tests" / "verify" / "confirm" / "check" / "make sure" as primary actions
+- No specific NEW code artifact named
+- Primary action is reading/reviewing rather than writing code
+
+---
+
+## STEP 3: Generate V3 Feedback
+
+**Now follow `marlin-evaluate.mdc` to generate the feedback file.** This happens automatically as part of the batched flow, not as a separate user-triggered step.
+
+Key V3 changes from the old format:
+- Solution Quality / Agency / Communication replace Strengths / Weaknesses
+- Agency MUST cite transcript (trace) evidence
+- All text must be evaluative ("because" / "which means"), not descriptive
+
+Write to: `tasks/<TASK_NAME>/FEEDBACK_ANSWERS_TURN<N>.md`
+
+For turns 1 and 2: set action to `continue`
+For turn 3 (final): set action to `finish`
+
+---
+
+## STEP 3.5: Extract Submission Proof (Turn 3 only -- MANDATORY)
+
+**If this is Turn 3 (final turn)**, extract the submission JSON immediately. This must happen BEFORE WSL restarts or the session data is lost.
+
+Write a temp script and execute it:
+
+```bash
+#!/bin/bash
+TASK_NAME="<TASK_NAME>"
+OWNER="<OWNER>"
+REPO="<REPO>"
+PR_NUMBER="<PR_NUMBER>"
+OUTPUT_DIR="MARLIN_V2/tasks/$TASK_NAME"
+
+SESSION=$(ls -t /tmp/claude-hfi/ 2>/dev/null | head -1)
+if [[ -z "$SESSION" ]]; then
+    echo '{"status":"error","message":"No HFI session found in /tmp/claude-hfi/"}'
+    exit 1
+fi
+
+LATEST_SUB=$(ls /tmp/claude-hfi/$SESSION/submission-step-*.json 2>/dev/null | sort -V | tail -1)
+if [[ -z "$LATEST_SUB" ]]; then
+    echo '{"status":"error","message":"No submission-step-*.json found in session '$SESSION'"}'
+    exit 1
+fi
+
+# Copy to task dir
+cp "$LATEST_SUB" "$OUTPUT_DIR/full_submission_proof.json"
+
+# Copy to Windows Desktop with descriptive name
+PROOF_NAME="full_submission_proof_${REPO}_${PR_NUMBER}.json"
+cp "$LATEST_SUB" "/mnt/c/Users/LENOVO/Desktop/$PROOF_NAME" 2>/dev/null || true
+
+echo "Submission proof saved:"
+echo "  WSL:     $OUTPUT_DIR/full_submission_proof.json"
+echo "  Windows: C:\\Users\\LENOVO\\Desktop\\$PROOF_NAME"
+echo '{"status":"ok","proof":"'$OUTPUT_DIR'/full_submission_proof.json","session":"'$SESSION'","source":"'$LATEST_SUB'"}'
+```
+
+Save to `/tmp/marlin_proof.sh` and run: `wsl -d <WSL_DISTRO> -- bash /tmp/marlin_proof.sh`
+
+**If the proof extraction fails** (no session dir, no submission JSON), WARN the user immediately:
+"Submission proof not found. Run this manually in WSL before restarting:
+`SESSION=$(ls -t /tmp/claude-hfi/ | head -1) && cp /tmp/claude-hfi/$SESSION/$(ls /tmp/claude-hfi/$SESSION/submission-step-*.json | sort -V | tail -1 | xargs basename) ~/full_submission_proof.json`"
+
+---
+
+## STEP 4: Generate Next-Turn Prompt (if turn < 3)
+
+**Now follow `marlin-prompt.mdc` to generate the follow-up prompt.** This happens automatically as part of the batched flow.
+
+Skip this step if the current turn is 3 (final turn).
+
+Analyze the WINNER's diff from the turn just completed. Identify specific gaps:
+- Missing edge cases in specific functions
+- Tests that should exist but dont
+- Incorrect boundary condition handling
+- Performance issues in specific code paths
+
+Write to: `tasks/<TASK_NAME>/turn<N+1>_prompt.txt`
+Validate with: `python3 scripts/prompt_validator.py --file tasks/<TASK_NAME>/turn<N+1>_prompt.txt`
+
+---
+
+## STEP 5: Present Everything to User
+
+After ALL steps complete, present a single summary:
+
+```
+================================================================
+  TURN <N> COMPLETE -- ALL ARTIFACTS GENERATED
+================================================================
+
+  Diffs:    tasks/<TASK>/turn<N>_diffs.txt
+  Traces:   tasks/<TASK>/turn<N>_trace_A.txt, turn<N>_trace_B.txt
+  Compare:  tasks/<TASK>/turn<N>_compare.txt
+  Feedback: tasks/<TASK>/FEEDBACK_ANSWERS_TURN<N>.md
+  Next:     tasks/<TASK>/turn<N+1>_prompt.txt  (or "FINAL TURN" if N=3)
+  Proof:    tasks/<TASK>/full_submission_proof.json  (Turn 3 only)
+
+  Winner: Model <A/B> (<rating>)
+  Key axis: <axis name>
+
+  NEXT STEPS:
+  - Review FEEDBACK_ANSWERS_TURN<N>.md for accuracy
+  - Copy-paste feedback into HFI form
+  - Select "Continue conversation" (or "Finish" for Turn 3)
+  <if turn < 3:>
+  - After HFI accepts feedback, paste turn<N+1>_prompt.txt
+  - When trajectories finish, say "turn <N+1> done"
+  <if turn == 3:>
+  - Say "pre-submit check" for final validation
+================================================================
+```
+
+---
+
 ## Fallback: Manual Diff Capture
 
 If `marlin_review.sh` fails to find worktrees, check tmux sessions manually:
@@ -69,67 +248,44 @@ If `marlin_review.sh` fails to find worktrees, check tmux sessions manually:
 tmux ls 2>/dev/null
 ```
 
-For each trajectory, capture the final output:
+For each trajectory, capture output:
 
 ```bash
-tmux capture-pane -t "<SESSION_ID>-A" -p 2>/dev/null | tail -50
-tmux capture-pane -t "<SESSION_ID>-B" -p 2>/dev/null | tail -50
+tmux capture-pane -t "<SESSION_ID>-A" -p 2>/dev/null | tail -500
+tmux capture-pane -t "<SESSION_ID>-B" -p 2>/dev/null | tail -500
 ```
 
-Then find worktrees:
+Find worktrees:
 
 ```bash
 find ~/.cache/claude-hfi/ -maxdepth 2 -type d -name "A" 2>/dev/null
 find ~/.cache/claude-hfi/ -maxdepth 2 -type d -name "B" 2>/dev/null
 ```
 
-And capture diffs manually:
+Capture diffs manually:
 
 ```bash
-cd <WORKTREE_A>
-git diff --stat HEAD~1..HEAD
-git diff HEAD~1..HEAD
-
-cd <WORKTREE_B>
-git diff --stat HEAD~1..HEAD
-git diff HEAD~1..HEAD
+cd <WORKTREE_A> && git diff --stat HEAD~1..HEAD && git diff HEAD~1..HEAD
+cd <WORKTREE_B> && git diff --stat HEAD~1..HEAD && git diff HEAD~1..HEAD
 ```
 
-## After Diff Capture
-
-Tell user: "Diffs captured in `tasks/<TASK_NAME>/turn<N>_diffs.txt`. Say 'evaluate turn <N>' to generate feedback answers."
-
-Then follow `marlin-evaluate.mdc` if user asks for evaluation.
+---
 
 ## Next Turn Flow (SAME task only)
 
-⚠ **`--continue` is ONLY for resuming between turns within the SAME task (Turn 1 -> Turn 2 -> Turn 3). NEVER use `--continue` to start a brand new task - that carries over stale worktrees and context from the old task.**
+`--continue` is ONLY for resuming between turns within the SAME task. NEVER use `--continue` to start a brand new task.
 
-When user is ready for the next turn (after feedback is submitted):
+When user is ready for the next turn (after feedback is submitted in HFI):
 
-1. Tell user to press Ctrl+C in the HFI terminal to exit current session
-2. Then tell user to relaunch with `--continue`:
+1. Tell user to press Ctrl+C in the HFI terminal to exit
+2. Relaunch with `--continue`:
    ```bash
    cd <REPO_DIR>
    export CLAUDE_ENV_FILE="<REPO_DIR>/.marlin-env.sh"
    ./claude-hfi --continue --vscode
    ```
-3. After relaunch, tell user to paste the prompt from `tasks/<TASK_NAME>/turn<N>_prompt.txt`
-4. After both trajectories finish + feedback submitted, repeat the diff capture cycle
-
-**Quick reference:**
-- New task = `rm -rf ~/.cache/claude-hfi/` first, then fresh `./claude-hfi --vscode` (setup script does this automatically)
-- Next turn (same task) = exit with Ctrl+C, then `./claude-hfi --continue --vscode`
-
-## Session ID Tracking
-
-If the session ID changes (e.g., due to relaunch), update `task_state.env`:
-
-```bash
-tmux ls 2>/dev/null
-```
-
-Extract the newest session UUID and update SESSION_ID in task_state.env.
+3. Paste the prompt from `tasks/<TASK_NAME>/turn<N+1>_prompt.txt`
+4. When trajectories finish, say "turn <N+1> done" to trigger the next batched cycle
 
 ## Polling vs Immediate
 
